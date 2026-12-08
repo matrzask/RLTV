@@ -22,7 +22,8 @@ def main():
         with (run / "evaluations.csv").open(encoding="utf-8", newline="") as handle:
             rows = list(csv.DictReader(handle))
         config = metadata["config"]
-        label = f"DQN {config['environment']['condition']} seed {config['seed']}"
+        method = "DQN + ICM" if config.get("method") == "icm" else "DQN"
+        label = f"{method} {config['environment']['condition']} seed {config['seed']}"
         steps = [int(row["step"]) for row in rows]
         axes[0].plot(steps, [float(row["success_rate"]) for row in rows], marker="o", label=label)
         axes[1].plot(steps, [float(row["triggers_per_100_steps"]) for row in rows], marker="o", label=label)

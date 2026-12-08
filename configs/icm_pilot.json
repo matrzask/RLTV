@@ -1,0 +1,21 @@
+{
+  "method": "icm",
+  "seed": 101,
+  "total_steps": 25000,
+  "evaluation_interval": 5000,
+  "evaluation_episodes": 20,
+  "final_evaluation_episodes": 50,
+  "environment": {"condition": "A", "max_steps": 200, "pattern_seed": 1729},
+  "agent": {
+    "hidden_size": 128, "learning_rate": 0.0003, "gamma": 0.95,
+    "replay_capacity": 30000, "batch_size": 64, "learning_starts": 1000,
+    "train_frequency": 4, "target_update_interval": 250,
+    "epsilon_start": 1.0, "epsilon_end": 0.05, "epsilon_decay_steps": 20000,
+    "gradient_clip": 10.0
+  },
+  "icm": {
+    "beta": 0.01, "feature_size": 32, "hidden_size": 128,
+    "learning_rate": 0.0003, "forward_weight": 0.2,
+    "scale_floor": 0.0001, "reward_clip": 5.0, "gradient_clip": 10.0
+  }
+}

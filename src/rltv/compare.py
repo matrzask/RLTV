@@ -1,4 +1,4 @@
-"""Run and compare a matched DQN batch across all noise conditions."""
+"""Run a matched DQN or DQN + ICM batch across all noise conditions."""
 
 import argparse
 import csv
@@ -11,9 +11,7 @@ from pathlib import Path
 
 import numpy as np
 
-from rltv.dqn import DQNConfig
-from rltv.env import GridWorldConfig
-from rltv.train import TrainingConfig
+from rltv.train import config_from_dict
 
 
 CONDITIONS = {"A": "No noise", "B": "Persistent random", "C": "Triggered learnable",
@@ -32,8 +30,8 @@ def write_csv(path, rows):
         writer.writerows(rows)
 
 
-def run_one(output, condition, seed):
-    name = f"dqn_{condition}_seed{seed}"
+def run_one(output, condition, seed, method="dqn"):
+    name = f"{method}_{condition}_seed{seed}"
     command = [sys.executable, "-m", "rltv.train", "--config", str(output / "batch_config.json"),
                "--condition", condition, "--seed", str(seed), "--output", str(output / name)]
     print(f"Starting {name}", flush=True)
@@ -46,16 +44,17 @@ def run_one(output, condition, seed):
 def analyze(output):
     """Use training runs as independent units; retain individual seed metrics."""
     manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
-    expected = manifest["config"]
+    expected = asdict(config_from_dict(manifest["config"]))
+    method = expected["method"]
     rows, curves = [], {}
     for condition in CONDITIONS:
         for seed in manifest["seeds"]:
-            run = output / f"dqn_{condition}_seed{seed}"
+            run = output / f"{method}_{condition}_seed{seed}"
             summary = json.loads((run / "summary.json").read_text(encoding="utf-8"))
             metadata = json.loads((run / "config.json").read_text(encoding="utf-8"))
             expected_run = {**expected, "seed": seed,
                             "environment": {**expected["environment"], "condition": condition}}
-            if metadata["config"] != expected_run or summary["status"] != "complete":
+            if asdict(config_from_dict(metadata["config"])) != expected_run or summary["status"] != "complete":
                 raise ValueError(f"Incomplete or mismatched run: {run}")
             evaluation = summary["final_evaluation"]
             episodes = read_csv(run / "episodes.csv")
@@ -134,7 +133,10 @@ def plot_comparison(output, seeds, rows, curves):
         axis.set_xlabel("Noise condition")
     for axis in axes.flat:
         axis.grid(alpha=0.2)
-    fig.suptitle(f"Extrinsic-only DQN: {len(seeds)} training seeds per condition")
+    manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
+    method = manifest["config"].get("method", "dqn")
+    label = "DQN + ICM" if method == "icm" else "Extrinsic-only DQN"
+    fig.suptitle(f"{label}: {len(seeds)} training seeds per condition")
     fig.tight_layout()
     fig.savefig(output / "comparison.png", dpi=160)
     plt.close(fig)
@@ -154,16 +156,14 @@ def main():
     if args.workers <= 0 or len(set(args.seeds)) != len(args.seeds) or min(args.seeds) < 0:
         parser.error("Require positive workers and unique nonnegative seeds")
     raw = json.loads(args.config.read_text(encoding="utf-8"))
-    environment = GridWorldConfig(**raw.pop("environment", {}))
-    agent = DQNConfig(**raw.pop("agent", {}))
-    config = asdict(TrainingConfig(**raw, environment=environment, agent=agent))
+    config = asdict(config_from_dict(raw))
     args.output.mkdir(parents=True, exist_ok=False)
     (args.output / "batch_config.json").write_text(json.dumps(config, indent=2), encoding="utf-8")
     (args.output / "manifest.json").write_text(json.dumps({"config": config, "seeds": args.seeds,
         "conditions": CONDITIONS, "workers": args.workers}, indent=2), encoding="utf-8")
     failures = []
     with ThreadPoolExecutor(max_workers=args.workers) as pool:
-        futures = [pool.submit(run_one, args.output, condition, seed)
+        futures = [pool.submit(run_one, args.output, condition, seed, config["method"])
                    for condition in CONDITIONS for seed in args.seeds]
         for future in as_completed(futures):
             name, code = future.result()

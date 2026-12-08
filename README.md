@@ -1,9 +1,9 @@
 # RLTV
 
 Experiments on learnable versus random distractions in reinforcement learning.
-The first implementation provides a Gymnasium GridWorld and an extrinsic-only
-DQN baseline. The [milestone](MILESTONE.md) describes the planned curiosity study;
-ICM and RND are subsequent work.
+The implementation provides a Gymnasium GridWorld, an extrinsic-only DQN
+baseline, and DQN with ICM. The [milestone](MILESTONE.md) describes the curiosity
+study; RND remains subsequent work.
 
 ## Setup
 
@@ -139,5 +139,68 @@ bands show the seed range, not confidence intervals. Training trigger metrics
 cover completed episodes ending in the last 20% of training.
 
 The [noise comparison record](experiments/noise_comparison.md) contains the
-matched pilot results and their interpretation. These are extrinsic-only DQN
-experiments; curiosity-related trapping requires the later ICM/RND comparison.
+matched pilot results and their interpretation. These extrinsic-only experiments
+provide the baseline for the [ICM comparison](experiments/icm_comparison.md).
+
+## Train and compare ICM
+
+With the project environment activated:
+
+```powershell
+python -m rltv.probe_icm --output results/icm_probes_new
+python -m rltv.train --config configs/icm_pilot.json --condition D --seed 101 --output results/icm_D_new
+python -m rltv.compare --config configs/icm_pilot.json --output results/icm_noise_new --workers 2
+python -m rltv.compare_methods --dqn results/noise_comparison --icm results/icm_noise_new --output results/dqn_vs_icm_new
+```
+
+Every new output directory must be unused. The ICM batch uses the same five
+conditions, two training seeds, DQN settings, and 25,000-step training horizon as
+the baseline. The cross-method comparison checks that shared settings and seed
+lists match, and produces learning curves, trigger diagnostics, per-seed metrics,
+and the difference between the methods' C-minus-D contrasts.
+
+The [ICM implementation](src/rltv/icm.py) has its own encoder (388 inputs, 128-unit
+ReLU hidden layer, 32 features), inverse model (two feature vectors to a 128-unit
+hidden layer and five action logits), and forward predictor (current features and
+one-hot action to a 128-unit hidden layer and predicted next features). Its
+initialization stream leaves DQN's initialization, exploration, and replay streams
+unchanged. No encoder or optimizer is shared with the Q-network.
+
+The inverse model learns to predict the action from consecutive observations.
+Only its loss trains the feature encoder; forward-model inputs and targets are
+detached. The auxiliary loss is `0.8 * inverse_cross_entropy + 0.2 * forward_loss`.
+The forward loss, also used as raw intrinsic reward, is
+`0.5 * mean((predicted_next_features - actual_next_features)^2)`, averaged over
+the 32 features. This gradient routing and feature averaging are explicit choices
+for this course-scale ICM implementation, rather than an exact reproduction of
+the original paper's training setup.
+
+Training reward is `extrinsic_reward + 0.01 * scaled_intrinsic_reward`. Scaling
+divides by the cumulative uncentered RMS of raw bonuses, including the current
+bonus, with a 0.0001 denominator floor and a scaled-reward cap of 5. There is no
+mean subtraction. All conditions use these same [ICM settings](configs/icm_pilot.json).
+Curiosity is computed before learning on a collected transition. Its raw and
+scaled values, together with the extrinsic reward, are stored in replay; bonuses
+are not recomputed later, so replay can contain stale curiosity rewards.
+
+ICM receives the same replay minibatch as DQN and updates on the same schedule,
+using a separate Adam optimizer. Evaluation uses the learned Q-policy with no
+curiosity calculations, auxiliary updates, or normalization updates. Its task
+metrics remain extrinsic-only. Policy checkpoints also preserve ICM weights and
+scaling statistics for inspection; they still do not support exact resumption.
+
+ICM runs add `intrinsic.csv` (every collection-time raw/scaled/weighted bonus,
+scale, clipping indicator, trigger, and task reward) and `auxiliary.csv` (forward
+and inverse losses, inverse accuracy, and feature variance). The method comparison
+separates trigger and non-trigger bonuses in the first and last 20% of training.
+No-trigger groups have missing reward means, rather than artificial zeros.
+
+The scripted probe compares equal exposure to C/D/E with matched current pattern
+inputs and independent held-out next draws. A direct pixel predictor verifies
+the intended predictability difference. ICM probes also record feature variance;
+the constant interaction action makes their inverse task trivial, so they cannot
+alone establish that useful action features have been learned. Separate tests
+check inverse learning on distinguishable actions.
+
+See the [ICM experiment record](experiments/icm_comparison.md) for feasibility
+checks, controlled-probe results, and matched comparisons with DQN.

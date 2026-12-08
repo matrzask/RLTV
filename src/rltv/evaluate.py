@@ -1,4 +1,4 @@
-"""Frozen greedy evaluation of a baseline policy."""
+"""Frozen greedy evaluation of a learned DQN or DQN + ICM policy."""
 
 import argparse
 import json
@@ -50,8 +50,16 @@ def evaluate(agent, env_config, *, episodes=20, seed=10_000):
 
 def load_policy(path):
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
-    agent = DQNAgent(checkpoint["observation_size"], checkpoint["actions"],
-                     DQNConfig(**checkpoint["agent_config"]), checkpoint["seed"])
+    if "icm_config" in checkpoint:
+        from rltv.icm import ICMDQNAgent, ICMConfig
+        agent = ICMDQNAgent(checkpoint["observation_size"], checkpoint["actions"],
+            DQNConfig(**checkpoint["agent_config"]), checkpoint["seed"], ICMConfig(**checkpoint["icm_config"]))
+        agent.icm.load_state_dict(checkpoint["icm"])
+        for key in ("count", "sum_squares"):
+            setattr(agent.reward_scale, key, checkpoint["reward_scale"][key])
+    else:
+        agent = DQNAgent(checkpoint["observation_size"], checkpoint["actions"],
+                         DQNConfig(**checkpoint["agent_config"]), checkpoint["seed"])
     agent.online.load_state_dict(checkpoint["online"])
     return agent, GridWorldConfig(**checkpoint["environment_config"])
 

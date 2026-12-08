@@ -49,17 +49,24 @@ class ReplayBuffer:
         self.actions = np.empty(capacity, dtype=np.int64)
         self.rewards = np.empty(capacity, dtype=np.float32)
         self.terminated = np.empty(capacity, dtype=np.float32)
+        self.extrinsic_rewards = np.empty(capacity, dtype=np.float32)
+        self.raw_intrinsic_rewards = np.empty(capacity, dtype=np.float32)
+        self.scaled_intrinsic_rewards = np.empty(capacity, dtype=np.float32)
         self.capacity = capacity
         self.rng = rng
         self.size = self.cursor = 0
 
-    def add(self, observation, action, reward, next_observation, terminated):
+    def add(self, observation, action, reward, next_observation, terminated, *,
+            extrinsic_reward=None, raw_intrinsic_reward=0.0, scaled_intrinsic_reward=0.0):
         i = self.cursor
         self.observations[i] = observation
         self.next_observations[i] = next_observation
         self.actions[i] = action
         self.rewards[i] = reward
         self.terminated[i] = terminated
+        self.extrinsic_rewards[i] = reward if extrinsic_reward is None else extrinsic_reward
+        self.raw_intrinsic_rewards[i] = raw_intrinsic_reward
+        self.scaled_intrinsic_rewards[i] = scaled_intrinsic_reward
         self.cursor = (i + 1) % self.capacity
         self.size = min(self.size + 1, self.capacity)
 
@@ -92,6 +99,7 @@ class DQNAgent:
         self.replay = ReplayBuffer(self.config.replay_capacity, observation_size,
                                    np.random.default_rng(replay_seed))
         self.actions = actions
+        self.last_auxiliary_metrics = None
 
     def epsilon(self, step):
         fraction = min(max(step, 0) / self.config.epsilon_decay_steps, 1.0)
@@ -107,6 +115,7 @@ class DQNAgent:
     def update(self, step):
         config = self.config
         loss_value = None
+        self.last_auxiliary_metrics = None
         if (step >= config.learning_starts and step % config.train_frequency == 0
                 and self.replay.size >= config.batch_size):
             observations, actions, rewards, next_obs, terminated = self.replay.sample(config.batch_size)
@@ -123,6 +132,11 @@ class DQNAgent:
                                      error_if_nonfinite=True)
             self.optimizer.step()
             loss_value = float(loss.detach())
+            self.last_auxiliary_metrics = self._update_auxiliary(observations, actions, next_obs)
         if step % config.target_update_interval == 0:
             self.target.load_state_dict(self.online.state_dict())
         return loss_value
+
+    def _update_auxiliary(self, observations, actions, next_observations):
+        """Curiosity subclasses use the same sampled transitions and update schedule."""
+        return None

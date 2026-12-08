@@ -1,7 +1,8 @@
-"""Train an extrinsic-only DQN and record reproducible baseline metrics."""
+"""Train DQN with optional ICM, recording task and curiosity diagnostics."""
 
 import argparse
 import csv
+from contextlib import ExitStack
 import importlib.metadata
 import json
 import platform
@@ -16,6 +17,7 @@ import torch
 from rltv.dqn import DQNAgent, DQNConfig
 from rltv.env import GridWorld, GridWorldConfig
 from rltv.evaluate import evaluate
+from rltv.icm import ICMDQNAgent, ICMConfig
 
 
 @dataclass(frozen=True)
@@ -27,13 +29,28 @@ class TrainingConfig:
     final_evaluation_episodes: int = 50
     environment: GridWorldConfig = field(default_factory=GridWorldConfig)
     agent: DQNConfig = field(default_factory=DQNConfig)
+    method: str = "dqn"
+    icm: ICMConfig | None = None
 
     def __post_init__(self):
+        if self.method not in ("dqn", "icm"):
+            raise ValueError("method must be dqn or icm")
+        if (self.method == "icm") != (self.icm is not None):
+            raise ValueError("ICM settings are required exactly when method is icm")
         if self.seed < 0:
             raise ValueError("seed must be nonnegative")
         if min(self.total_steps, self.evaluation_interval, self.evaluation_episodes,
                self.final_evaluation_episodes) <= 0:
             raise ValueError("Step and evaluation budgets must be positive")
+
+
+def config_from_dict(data):
+    data = dict(data)
+    environment = GridWorldConfig(**data.pop("environment", {}))
+    agent = DQNConfig(**data.pop("agent", {}))
+    icm = data.pop("icm", None)
+    return TrainingConfig(**data, environment=environment, agent=agent,
+                          icm=ICMConfig(**icm) if icm is not None else None)
 
 
 def _git_metadata():
@@ -54,7 +71,7 @@ def train(config: TrainingConfig, output):
     torch.set_num_threads(1)
     env_seed, agent_seed, evaluation_seed = [int(s.generate_state(1)[0])
                                            for s in np.random.SeedSequence(config.seed).spawn(3)]
-    metadata = {"method": "dqn", "config": asdict(config),
+    metadata = {"method": config.method, "config": asdict(config),
                 "seeds": {"training": config.seed, "environment": env_seed,
                           "agent": agent_seed, "evaluation": evaluation_seed},
                 "versions": {name: importlib.metadata.version(name)
@@ -66,17 +83,40 @@ def train(config: TrainingConfig, output):
                             "triggers": "valid interactions, including the neutral A condition",
                             "evaluation": "greedy, frozen, in the training condition",
                             "steps_to_goal": "successful evaluation episodes only"}}
+    if config.icm is not None:
+        metadata["seeds"]["icm"] = int(np.random.SeedSequence(agent_seed).spawn(4)[3].generate_state(1)[0])
+        metadata["curiosity"] = {
+            "bonus": "0.5 * mean squared next-feature prediction error",
+            "encoder_gradient": "inverse loss only; both forward feature inputs and targets detached",
+            "auxiliary_loss": "(1-forward_weight)*cross_entropy + forward_weight*mean_bonus",
+            "updates": "same replay minibatch and schedule as DQN, separate optimizer",
+            "normalization": "cumulative uncentered RMS including current raw reward; no mean subtraction",
+            "replay": "collection-time scaled reward; stale bonuses are not recomputed",
+            "evaluation": "no curiosity calculations, model updates, or scale updates"}
     (output / "config.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     env = GridWorld(config.environment)
-    agent = DQNAgent(env.observation_space.shape[0], env.action_space.n, config.agent, agent_seed)
+    agent_class = ICMDQNAgent if config.method == "icm" else DQNAgent
+    extras = {"icm_config": config.icm} if config.icm is not None else {}
+    agent = agent_class(env.observation_space.shape[0], int(env.action_space.n), config.agent, agent_seed, **extras)
     observation, _ = env.reset(seed=env_seed)
     episode_return = episode_near = episodes = training_successes = 0
     losses, evaluation_rows = [], []
     started = time.perf_counter()
     evaluation_steps = 0
 
-    with (output / "episodes.csv").open("w", newline="", encoding="utf-8") as episode_file, \
-            (output / "evaluations.csv").open("w", newline="", encoding="utf-8") as eval_file:
+    with ExitStack() as stack:
+        def csv_handle(name):
+            return stack.enter_context((output / name).open("w", newline="", encoding="utf-8"))
+        episode_file, eval_file = csv_handle("episodes.csv"), csv_handle("evaluations.csv")
+        intrinsic_writer = auxiliary_writer = None
+        if config.icm is not None:
+            intrinsic_writer = csv.DictWriter(csv_handle("intrinsic.csv"), fieldnames=[
+                "step", "episode", "action", "valid_trigger", "raw", "scaled", "scale",
+                "clipped", "weighted", "extrinsic", "training_reward", "terminated", "truncated"])
+            intrinsic_writer.writeheader()
+            auxiliary_writer = csv.DictWriter(csv_handle("auxiliary.csv"), fieldnames=[
+                "step", "icm_forward_loss", "icm_inverse_loss", "icm_inverse_accuracy", "icm_feature_variance"])
+            auxiliary_writer.writeheader()
         episode_writer = csv.DictWriter(episode_file, fieldnames=[
             "step", "episode", "extrinsic_return", "steps", "success", "triggers",
             "near_distractor_fraction", "unique_cells", "epsilon"])
@@ -107,9 +147,21 @@ def train(config: TrainingConfig, output):
         for step in range(1, config.total_steps + 1):
             action = agent.act(observation, step=step - 1)
             next_observation, reward, terminated, truncated, info = env.step(action)
+            bonus = (agent.collection_bonus(observation, action, next_observation)
+                     if config.icm is not None else {"raw": 0.0, "scaled": 0.0, "weighted": 0.0})
+            training_reward = reward + bonus["weighted"]
             # Store the actual final observation; reset only after insertion.
-            agent.replay.add(observation, action, reward, next_observation, terminated)
+            agent.replay.add(observation, action, training_reward, next_observation, terminated,
+                             extrinsic_reward=reward, raw_intrinsic_reward=bonus["raw"],
+                             scaled_intrinsic_reward=bonus["scaled"])
+            if intrinsic_writer is not None:
+                intrinsic_writer.writerow({"step": step, "episode": episodes + 1, "action": action,
+                    "valid_trigger": int(info["valid_trigger"]), **bonus, "clipped": int(bonus["clipped"]),
+                    "extrinsic": reward, "training_reward": training_reward,
+                    "terminated": int(terminated), "truncated": int(truncated)})
             loss = agent.update(step)
+            if auxiliary_writer is not None and agent.last_auxiliary_metrics is not None:
+                auxiliary_writer.writerow({"step": step, **agent.last_auxiliary_metrics})
             if loss is not None:
                 losses.append(loss)
             episode_return += reward
@@ -136,10 +188,14 @@ def train(config: TrainingConfig, output):
                   "observation_size": int(env.observation_space.shape[0]),
                   "actions": int(env.action_space.n), "training_step": config.total_steps,
                   "purpose": "evaluation_only"}
+    if config.icm is not None:
+        checkpoint["icm_config"] = asdict(config.icm)
+        checkpoint["icm"] = agent.icm.state_dict()
+        checkpoint["reward_scale"] = vars(agent.reward_scale)
     torch.save(checkpoint, output / "policy.pt")
     area = sum((b["step"] - a["step"]) * (a["success_rate"] + b["success_rate"]) / 2
                for a, b in zip(evaluation_rows, evaluation_rows[1:])) / config.total_steps
-    summary = {"status": "complete", "method": "dqn", "seed": config.seed,
+    summary = {"status": "complete", "method": config.method, "seed": config.seed,
                "condition": config.environment.condition, "training_steps": config.total_steps,
                "evaluation_steps": evaluation_steps, "normalized_success_auc": area,
                "final_evaluation": evaluation_rows[-1],
@@ -166,7 +222,7 @@ def main():
         data["seed"] = args.seed
     if args.steps is not None:
         data["total_steps"] = args.steps
-    config = TrainingConfig(**data, environment=GridWorldConfig(**environment), agent=DQNConfig(**agent))
+    config = config_from_dict({**data, "environment": environment, "agent": agent})
     try:
         train(config, args.output)
     except Exception as error:

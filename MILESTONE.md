@@ -15,8 +15,12 @@ includes initial failed settings, intermediate instability, and reproduction com
 See the [README](README.md) for setup and usage. A subsequent [matched noise pilot](experiments/noise_comparison.md)
 runs DQN across all five conditions with two training seeds each: every final
 policy achieves optimal 12-step goal-reaching, with no persistent distractor
-interactions. Curiosity modules and the full three-method comparative experiment
-matrix remain to be implemented and run.
+interactions. [ICM is now implemented and compared](experiments/icm_comparison.md)
+under the same ten-run pilot protocol, with controlled predictability probes and
+raw/scaled bonus diagnostics. All final ICM policies also achieve optimal goal
+paths; mean success-curve areas for C and D are both 0.460, without persistent
+distractor seeking. RND and the full three-method comparative experiment matrix
+remain to be implemented and run.
 
 ## Scope and priorities
 
