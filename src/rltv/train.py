@@ -1,4 +1,4 @@
-"""Train DQN with optional ICM, recording task and curiosity diagnostics."""
+"""Train DQN with optional ICM or RND, recording task and curiosity diagnostics."""
 
 import argparse
 import csv
@@ -18,6 +18,7 @@ from rltv.dqn import DQNAgent, DQNConfig
 from rltv.env import GridWorld, GridWorldConfig
 from rltv.evaluate import evaluate
 from rltv.icm import ICMDQNAgent, ICMConfig
+from rltv.rnd import RNDDQNAgent, RNDConfig
 
 
 @dataclass(frozen=True)
@@ -31,12 +32,15 @@ class TrainingConfig:
     agent: DQNConfig = field(default_factory=DQNConfig)
     method: str = "dqn"
     icm: ICMConfig | None = None
+    rnd: RNDConfig | None = None
 
     def __post_init__(self):
-        if self.method not in ("dqn", "icm"):
-            raise ValueError("method must be dqn or icm")
+        if self.method not in ("dqn", "icm", "rnd"):
+            raise ValueError("method must be dqn, icm, or rnd")
         if (self.method == "icm") != (self.icm is not None):
             raise ValueError("ICM settings are required exactly when method is icm")
+        if (self.method == "rnd") != (self.rnd is not None):
+            raise ValueError("RND settings are required exactly when method is rnd")
         if self.seed < 0:
             raise ValueError("seed must be nonnegative")
         if min(self.total_steps, self.evaluation_interval, self.evaluation_episodes,
@@ -49,8 +53,10 @@ def config_from_dict(data):
     environment = GridWorldConfig(**data.pop("environment", {}))
     agent = DQNConfig(**data.pop("agent", {}))
     icm = data.pop("icm", None)
+    rnd = data.pop("rnd", None)
     return TrainingConfig(**data, environment=environment, agent=agent,
-                          icm=ICMConfig(**icm) if icm is not None else None)
+                          icm=ICMConfig(**icm) if icm is not None else None,
+                          rnd=RNDConfig(**rnd) if rnd is not None else None)
 
 
 def _git_metadata():
@@ -65,6 +71,7 @@ def _git_metadata():
 
 
 def train(config: TrainingConfig, output):
+    curiosity_config = config.icm or config.rnd
     output = Path(output)
     # Refuse to overwrite any existing experiment directory.
     output.mkdir(parents=True, exist_ok=False)
@@ -93,10 +100,19 @@ def train(config: TrainingConfig, output):
             "normalization": "cumulative uncentered RMS including current raw reward; no mean subtraction",
             "replay": "collection-time scaled reward; stale bonuses are not recomputed",
             "evaluation": "no curiosity calculations, model updates, or scale updates"}
+    if config.rnd is not None:
+        metadata["seeds"]["rnd"] = int(np.random.SeedSequence(agent_seed).spawn(4)[3].generate_state(1)[0])
+        metadata["curiosity"] = {
+            "bonus": "mean squared predictor minus frozen target output on next observation",
+            "target": "independent random initialization; gradients disabled; excluded from optimizer; eval mode",
+            "updates": "predictor only; same replay minibatch and schedule as DQN",
+            "normalization": "cumulative uncentered RMS including current raw reward; no mean subtraction",
+            "replay": "collection-time scaled reward; stale bonuses are not recomputed",
+            "evaluation": "no curiosity calculations, model updates, or scale updates"}
     (output / "config.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     env = GridWorld(config.environment)
-    agent_class = ICMDQNAgent if config.method == "icm" else DQNAgent
-    extras = {"icm_config": config.icm} if config.icm is not None else {}
+    agent_class = {"dqn": DQNAgent, "icm": ICMDQNAgent, "rnd": RNDDQNAgent}[config.method]
+    extras = {f"{config.method}_config": curiosity_config} if curiosity_config is not None else {}
     agent = agent_class(env.observation_space.shape[0], int(env.action_space.n), config.agent, agent_seed, **extras)
     observation, _ = env.reset(seed=env_seed)
     episode_return = episode_near = episodes = training_successes = 0
@@ -109,13 +125,14 @@ def train(config: TrainingConfig, output):
             return stack.enter_context((output / name).open("w", newline="", encoding="utf-8"))
         episode_file, eval_file = csv_handle("episodes.csv"), csv_handle("evaluations.csv")
         intrinsic_writer = auxiliary_writer = None
-        if config.icm is not None:
+        if curiosity_config is not None:
             intrinsic_writer = csv.DictWriter(csv_handle("intrinsic.csv"), fieldnames=[
                 "step", "episode", "action", "valid_trigger", "raw", "scaled", "scale",
                 "clipped", "weighted", "extrinsic", "training_reward", "terminated", "truncated"])
             intrinsic_writer.writeheader()
-            auxiliary_writer = csv.DictWriter(csv_handle("auxiliary.csv"), fieldnames=[
-                "step", "icm_forward_loss", "icm_inverse_loss", "icm_inverse_accuracy", "icm_feature_variance"])
+            metrics = (["icm_forward_loss", "icm_inverse_loss", "icm_inverse_accuracy", "icm_feature_variance"]
+                       if config.method == "icm" else ["rnd_loss", "rnd_target_variance", "rnd_prediction_variance"])
+            auxiliary_writer = csv.DictWriter(csv_handle("auxiliary.csv"), fieldnames=["step", *metrics])
             auxiliary_writer.writeheader()
         episode_writer = csv.DictWriter(episode_file, fieldnames=[
             "step", "episode", "extrinsic_return", "steps", "success", "triggers",
@@ -148,7 +165,7 @@ def train(config: TrainingConfig, output):
             action = agent.act(observation, step=step - 1)
             next_observation, reward, terminated, truncated, info = env.step(action)
             bonus = (agent.collection_bonus(observation, action, next_observation)
-                     if config.icm is not None else {"raw": 0.0, "scaled": 0.0, "weighted": 0.0})
+                     if curiosity_config is not None else {"raw": 0.0, "scaled": 0.0, "weighted": 0.0})
             training_reward = reward + bonus["weighted"]
             # Store the actual final observation; reset only after insertion.
             agent.replay.add(observation, action, training_reward, next_observation, terminated,
@@ -188,9 +205,9 @@ def train(config: TrainingConfig, output):
                   "observation_size": int(env.observation_space.shape[0]),
                   "actions": int(env.action_space.n), "training_step": config.total_steps,
                   "purpose": "evaluation_only"}
-    if config.icm is not None:
-        checkpoint["icm_config"] = asdict(config.icm)
-        checkpoint["icm"] = agent.icm.state_dict()
+    if curiosity_config is not None:
+        checkpoint[f"{config.method}_config"] = asdict(curiosity_config)
+        checkpoint[config.method] = getattr(agent, config.method).state_dict()
         checkpoint["reward_scale"] = vars(agent.reward_scale)
     torch.save(checkpoint, output / "policy.pt")
     area = sum((b["step"] - a["step"]) * (a["success_rate"] + b["success_rate"]) / 2

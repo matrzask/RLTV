@@ -1,4 +1,4 @@
-"""Frozen greedy evaluation of a learned DQN or DQN + ICM policy."""
+"""Frozen greedy evaluation of learned DQN, DQN + ICM, or DQN + RND policies."""
 
 import argparse
 import json
@@ -55,6 +55,13 @@ def load_policy(path):
         agent = ICMDQNAgent(checkpoint["observation_size"], checkpoint["actions"],
             DQNConfig(**checkpoint["agent_config"]), checkpoint["seed"], ICMConfig(**checkpoint["icm_config"]))
         agent.icm.load_state_dict(checkpoint["icm"])
+        for key in ("count", "sum_squares"):
+            setattr(agent.reward_scale, key, checkpoint["reward_scale"][key])
+    elif "rnd_config" in checkpoint:
+        from rltv.rnd import RNDDQNAgent, RNDConfig
+        agent = RNDDQNAgent(checkpoint["observation_size"], checkpoint["actions"],
+            DQNConfig(**checkpoint["agent_config"]), checkpoint["seed"], RNDConfig(**checkpoint["rnd_config"]))
+        agent.rnd.load_state_dict(checkpoint["rnd"])
         for key in ("count", "sum_squares"):
             setattr(agent.reward_scale, key, checkpoint["reward_scale"][key])
     else:

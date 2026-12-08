@@ -19,8 +19,13 @@ interactions. [ICM is now implemented and compared](experiments/icm_comparison.m
 under the same ten-run pilot protocol, with controlled predictability probes and
 raw/scaled bonus diagnostics. All final ICM policies also achieve optimal goal
 paths; mean success-curve areas for C and D are both 0.460, without persistent
-distractor seeking. RND and the full three-method comparative experiment matrix
-remain to be implemented and run.
+distractor seeking. [RND is implemented and compared](experiments/rnd_comparison.md)
+under the same ten-run pilot protocol. Every final RND policy also achieves an
+optimal goal path, and all ten saved random targets exactly match initialization.
+RND's C/D mean success-curve areas are 0.570/0.495, with no late distractor
+interactions. The simple three-method comparison is complete (30 matched pilot
+runs); the longer final study with at least three primary-condition training
+seeds remains outstanding.
 
 ## Scope and priorities
 

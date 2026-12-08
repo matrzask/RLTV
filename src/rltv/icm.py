@@ -9,6 +9,7 @@ from torch import nn
 from torch.nn import functional as F
 
 from rltv.dqn import DQNAgent
+from rltv.curiosity import RewardScale
 
 
 @dataclass(frozen=True)
@@ -31,24 +32,6 @@ class ICMConfig:
             raise ValueError("beta must be finite and nonnegative")
         if not 0 < self.forward_weight < 1:
             raise ValueError("forward_weight must lie strictly between zero and one")
-
-
-class RewardScale:
-    """Cumulative uncentered RMS, including the current collection-time bonus."""
-
-    def __init__(self, floor, clip):
-        self.floor, self.clip = floor, clip
-        self.count = 0
-        self.sum_squares = 0.0
-
-    def transform(self, raw):
-        if not math.isfinite(raw) or raw < 0:
-            raise FloatingPointError("Intrinsic reward must be finite and nonnegative")
-        self.count += 1
-        self.sum_squares += raw * raw
-        scale = max(math.sqrt(self.sum_squares / self.count), self.floor)
-        normalized = raw / scale
-        return min(normalized, self.clip), scale, normalized > self.clip
 
 
 class ICM(nn.Module):

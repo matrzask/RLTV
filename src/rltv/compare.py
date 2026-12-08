@@ -1,4 +1,4 @@
-"""Run a matched DQN or DQN + ICM batch across all noise conditions."""
+"""Run a matched DQN, ICM, or RND batch across all noise conditions."""
 
 import argparse
 import csv
@@ -135,7 +135,7 @@ def plot_comparison(output, seeds, rows, curves):
         axis.grid(alpha=0.2)
     manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
     method = manifest["config"].get("method", "dqn")
-    label = "DQN + ICM" if method == "icm" else "Extrinsic-only DQN"
+    label = {"dqn": "Extrinsic-only DQN", "icm": "DQN + ICM", "rnd": "DQN + RND"}[method]
     fig.suptitle(f"{label}: {len(seeds)} training seeds per condition")
     fig.tight_layout()
     fig.savefig(output / "comparison.png", dpi=160)

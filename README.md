@@ -2,8 +2,8 @@
 
 Experiments on learnable versus random distractions in reinforcement learning.
 The implementation provides a Gymnasium GridWorld, an extrinsic-only DQN
-baseline, and DQN with ICM. The [milestone](MILESTONE.md) describes the curiosity
-study; RND remains subsequent work.
+baseline, and DQN with ICM or RND. The [milestone](MILESTONE.md) describes the
+curiosity study and remaining experimental scope.
 
 ## Setup
 
@@ -204,3 +204,52 @@ check inverse learning on distinguishable actions.
 
 See the [ICM experiment record](experiments/icm_comparison.md) for feasibility
 checks, controlled-probe results, and matched comparisons with DQN.
+
+## Train RND and compare all three methods
+
+With the project environment activated:
+
+```powershell
+python -m rltv.probe_rnd --output results/rnd_probes_new
+python -m rltv.train --config configs/rnd_pilot.json --condition D --seed 101 --output results/rnd_D_new
+python -m rltv.compare --config configs/rnd_pilot.json --output results/rnd_noise_new --workers 2
+python -m rltv.compare_methods --dqn results/noise_comparison --icm results/icm_noise_comparison --rnd results/rnd_noise_new --output results/three_methods_new
+```
+
+All new output directories must be unused. The [RND configuration](configs/rnd_pilot.json)
+uses the same five conditions, training seeds, DQN settings, and 25,000-step
+budget as the previous batches. Beta is fixed at 0.01 across conditions, with
+the same cumulative RMS normalization, 0.0001 floor, and scaled-bonus cap of 5
+used for ICM. Shared reward scaling lives in [the curiosity utilities](src/rltv/curiosity.py).
+
+The [RND module](src/rltv/rnd.py) maps the full next observation through a frozen
+random target (388 inputs, one 128-unit ReLU hidden layer, 32 outputs) and an
+independently initialized predictor (two 128-unit ReLU hidden layers, 32 outputs).
+The raw bonus and predictor loss are the mean squared output error. Only the
+predictor is included in its optimizer. Target gradients are disabled and its
+mode remains evaluation even when the module enters training mode. Its weights
+are never copied from the predictor or updated by DQN's target-network sync.
+
+The predictor uses the same replay minibatch and update schedule as DQN, with a
+separate Adam optimizer. The bonus is calculated before learning on a collected
+transition and stored in replay, so stale bonuses remain a limitation. RND uses
+an independent initialization stream and preserves DQN's initialization and
+exploration/replay streams. Evaluation never calculates or updates curiosity.
+Checkpoints preserve both RND networks and scaling statistics for evaluation and
+inspection; exact training resumption is not supported.
+
+RND writes the same collection-time `intrinsic.csv` as ICM. Its `auxiliary.csv`
+contains predictor loss and target/predictor output variance. Three-method
+comparison outputs include per-seed metrics, condition means, C-minus-D
+contrasts for every method, differences from the DQN contrast, intrinsic reward
+windows with group counts, auxiliary windows, and learning/bonus plots.
+
+The RND probe uses ordered C and shuffled E batches containing exactly the same
+observation multiset at each update, plus D batches containing fresh random
+patterns. It verifies frozen target weights before and after training and reports
+held-out errors across three seeds. Random environmental transitions do not make
+the RND target mapping random for a fixed observation: familiarity and predictor
+generalization matter, rather than transition predictability alone.
+
+See the [RND and three-method experiment record](experiments/rnd_comparison.md)
+for the matched pilot results and limitations.

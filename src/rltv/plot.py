@@ -22,7 +22,7 @@ def main():
         with (run / "evaluations.csv").open(encoding="utf-8", newline="") as handle:
             rows = list(csv.DictReader(handle))
         config = metadata["config"]
-        method = "DQN + ICM" if config.get("method") == "icm" else "DQN"
+        method = {"dqn": "DQN", "icm": "DQN + ICM", "rnd": "DQN + RND"}[config.get("method", "dqn")]
         label = f"{method} {config['environment']['condition']} seed {config['seed']}"
         steps = [int(row["step"]) for row in rows]
         axes[0].plot(steps, [float(row["success_rate"]) for row in rows], marker="o", label=label)
