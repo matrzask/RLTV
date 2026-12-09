@@ -7,6 +7,7 @@ from enum import IntEnum
 import gymnasium as gym
 import numpy as np
 from numpy.typing import NDArray
+from rltv.mazes import CLASSIC, branching_maze, validate_layout
 
 
 class Action(IntEnum):
@@ -17,17 +18,7 @@ class Action(IntEnum):
     INTERACT = 4
 
 
-MAZE = (
-    "#########",
-    "#S......#",
-    "#.#.###.#",
-    "#T#...#.#",
-    "###.#.#.#",
-    "#...#...#",
-    "#.#####.#",
-    "#......G#",
-    "#########",
-)
+MAZE = CLASSIC  # Compatibility alias for the original smoke-test layout.
 MOVES = {Action.UP: (-1, 0), Action.DOWN: (1, 0),
          Action.LEFT: (0, -1), Action.RIGHT: (0, 1)}
 
@@ -37,16 +28,53 @@ class GridWorldConfig:
     condition: str = "A"
     max_steps: int = 200
     pattern_seed: int = 1729
+    maze: str = "classic"
+    height: int = 9
+    width: int = 9
+    maze_seed: int = 17
+    goal_distance: int | None = None
+    layout: tuple[str, ...] | None = None
 
     def __post_init__(self):
         if self.condition not in "ABCDE" or len(self.condition) != 1:
             raise ValueError("condition must be A, B, C, D, or E")
         if self.max_steps <= 0:
             raise ValueError("max_steps must be positive")
+        if self.maze not in ("classic", "branching", "custom"):
+            raise ValueError("maze must be classic, branching, or custom")
+        if not isinstance(self.maze_seed, int) or self.maze_seed < 0:
+            raise ValueError("maze_seed must be a nonnegative integer")
+        if self.goal_distance is not None and (not isinstance(self.goal_distance, int) or self.goal_distance < 4):
+            raise ValueError("goal_distance must be an integer of at least four")
+        if self.maze == "custom":
+            if self.layout is None:
+                raise ValueError("custom maze requires layout rows")
+            rows = validate_layout(self.layout)
+            object.__setattr__(self, "layout", rows)
+            object.__setattr__(self, "height", len(rows))
+            object.__setattr__(self, "width", len(rows[0]))
+            if self.goal_distance is not None:
+                raise ValueError("custom goal position is specified by G, not goal_distance")
+        else:
+            if self.layout is not None:
+                raise ValueError("layout rows require maze='custom'")
+            if not isinstance(self.height, int) or not isinstance(self.width, int):
+                raise ValueError("maze dimensions must be integers")
+            if self.maze == "classic" and (self.height != 9 or self.width != 9 or self.goal_distance is not None):
+                raise ValueError("classic maze is fixed; choose branching or custom to change it")
+            if self.maze == "branching" and (min(self.height, self.width) < 7 or self.height % 2 == 0 or self.width % 2 == 0):
+                raise ValueError("branching dimensions must be odd and at least 7")
+
+    def resolved_layout(self):
+        if self.maze == "custom":
+            return self.layout
+        if self.maze == "branching":
+            return branching_maze(self.height, self.width, self.maze_seed, self.goal_distance)
+        return CLASSIC
 
 
 class GridWorld(gym.Env):
-    """Four flattened 9x9 grid planes followed by an 8x8 noise patch.
+    """Four flattened grid planes followed by an 8x8 noise patch.
 
     A: neutral; B: persistent random; C: deterministic cycle;
     D: independently sampled balanced patterns; E: random cycle-library draws.
@@ -61,13 +89,15 @@ class GridWorld(gym.Env):
         if render_mode not in (None, *self.metadata["render_modes"]):
             raise ValueError(f"Unsupported render mode: {render_mode}")
         self.render_mode = render_mode
-        grid = np.array([list(row) for row in MAZE])
+        self.layout = self.config.resolved_layout()
+        grid = np.array([list(row) for row in self.layout])
+        self.height, self.width = grid.shape
         self.walls = grid == "#"
         self.start = tuple(map(int, np.argwhere(grid == "S")[0]))
         self.goal = tuple(map(int, np.argwhere(grid == "G")[0]))
         self.distractor = tuple(map(int, np.argwhere(grid == "T")[0]))
         self.action_space = gym.spaces.Discrete(len(Action))
-        self.observation_space = gym.spaces.Box(0, 1, shape=(388,), dtype=np.float32)
+        self.observation_space = gym.spaces.Box(0, 1, shape=(4 * self.height * self.width + 64,), dtype=np.float32)
         library_rng = np.random.default_rng(self.config.pattern_seed)
         patterns = []
         while len(patterns) < 8:
@@ -133,7 +163,7 @@ class GridWorld(gym.Env):
         return self._observation(), float(terminated), terminated, truncated, self._info(trigger)
 
     def _observation(self):
-        planes = np.zeros((4, 9, 9), dtype=np.float32)
+        planes = np.zeros((4, self.height, self.width), dtype=np.float32)
         planes[0] = self.walls
         planes[(1, *self.position)] = 1
         planes[(2, *self.goal)] = 1
@@ -159,7 +189,7 @@ class GridWorld(gym.Env):
                 return actions
             for action, (dr, dc) in MOVES.items():
                 nxt = (position[0] + dr, position[1] + dc)
-                if (0 <= nxt[0] < 9 and 0 <= nxt[1] < 9
+                if (0 <= nxt[0] < self.height and 0 <= nxt[1] < self.width
                         and not self.walls[nxt] and nxt not in seen):
                     seen.add(nxt)
                     queue.append((nxt, actions + [action]))
@@ -167,18 +197,19 @@ class GridWorld(gym.Env):
 
     def render(self):
         if self.render_mode == "ansi":
-            grid = [list(row) for row in MAZE]
+            grid = [list(row) for row in self.layout]
             grid[self.start[0]][self.start[1]] = "."
             grid[self.position[0]][self.position[1]] = "@"
             patch_rows = ["".join("1" if x else "." for x in row) for row in self.patch]
-            return "\n".join("".join(row) + "   " + (patch_rows[i] if i < 8 else "")
-                             for i, row in enumerate(grid))
+            return "\n".join(("".join(grid[i]) if i < self.height else " " * self.width)
+                             + "   " + (patch_rows[i] if i < 8 else "")
+                             for i in range(max(self.height, 8)))
         if self.render_mode == "rgb_array":
-            image = np.full((9, 18, 3), 235, dtype=np.uint8)
-            image[:, :9][self.walls] = (35, 40, 45)
+            image = np.full((max(self.height, 8), self.width + 9, 3), 235, dtype=np.uint8)
+            image[:self.height, :self.width][self.walls] = (35, 40, 45)
             image[self.goal] = (45, 180, 90)
             image[self.distractor] = (180, 80, 210)
             image[self.position] = (40, 120, 240)
-            image[:8, 10:18] = (self.patch[:, :, None] * 255).astype(np.uint8)
+            image[:8, self.width + 1:self.width + 9] = (self.patch[:, :, None] * 255).astype(np.uint8)
             return np.repeat(np.repeat(image, 24, axis=0), 24, axis=1)
         return None

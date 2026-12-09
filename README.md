@@ -5,6 +5,58 @@ The implementation provides a Gymnasium GridWorld, an extrinsic-only DQN
 baseline, and DQN with ICM or RND. The [milestone](MILESTONE.md) describes the
 curiosity study and remaining experimental scope.
 
+## Overnight study
+
+Run the complete exploratory study, including readiness pilots, controlled
+probes, all three methods, both maze sizes and all noise conditions:
+
+```powershell
+.\.venv\Scripts\python.exe -u -m rltv.overnight --output results/overnight --workers 2
+```
+
+See [OVERNIGHT.md](OVERNIGHT.md) for the exact matrix, time allowance, restart
+commands and output guide. The default has 86 training runs (8.6 million steps)
+plus two controlled probes. It freezes configurations, skips validated completed
+runs on restart, preserves failed attempts and generates analysis automatically.
+The [PowerShell launcher](scripts/run_overnight.ps1) provides the same defaults.
+The first full batch completed 88/88 jobs. See its
+[report](results/overnight/analysis/REPORT.md): 11×11 provides informative
+comparisons, while every 15×15 final policy failed at the tested budget.
+
+### Higher-seed 11×11 follow-up
+
+The follow-up freezes the same settings and expands A/C/D to **10 seeds per
+method**: existing seeds 501–503 plus new seeds 504–510. This adds 63 runs and
+6.3 million training steps. B/E remain single-seed exploratory controls.
+
+```powershell
+# Prepare a new extension, validating and referencing the original data:
+.\.venv\Scripts\python.exe -m rltv.extend_study --source results/overnight --output results/seed_extension_11 --total-seeds 10
+# Execute the prepared extension, or restart it after an interruption:
+.\.venv\Scripts\python.exe -u -m rltv.overnight --output results/seed_extension_11 --resume --retry-failed --workers 2
+```
+
+Preparation refuses an existing output directory. Once prepared, use only the
+second command. Original runs are read-only references; retain the source
+results directory. The combined report is written under
+`results/seed_extension_11/analysis/REPORT.md`, with `by_cohort.csv` separating
+the original three seeds from the seven added after inspecting the first study.
+Batch progress is recorded in `status.json` and per-attempt logs.
+
+### Remaining milestone work
+
+- Finish the fixed-settings seed extension, reporting both combined and new-seed
+  results, per-seed C-minus-D effects and differences relative to DQN.
+- Export representative frozen-policy rollouts using a predeclared selection
+  rule (median AUC), plus a separately labeled ICM distractor-seeking case.
+- Relate late trigger bonuses to cumulative interactions and task progress;
+  distinguish a high bonus from a demonstrated behavioral distraction.
+- Write the final comparative report with probe results, controls, failures,
+  variability and reproduction instructions. Preserve the raw experiment data.
+
+Keep 15×15 as an unsolved stress test for this milestone. Increasing its
+complexity or tuning until curiosity wins is not required for completion.
+
 ## Setup
 
 Use Python 3.12 for the validated setup. From the repository root, with `uv`:
@@ -29,7 +81,7 @@ Windows environment path; on Linux/macOS substitute its `bin/python` executable.
 .venv312/Scripts/python.exe -m rltv.demo --condition B --interactions 9
 ```
 
-The fixed 9 by 9 maze has a 12-step shortest goal path and a distractor in a side
+The default 9 by 9 maze has a 12-step shortest goal path and a distractor in a side
 branch two steps from the start. Movement and interaction each consume one step.
 Only reaching the goal gives reward (+1); episodes truncate after 200 steps.
 Wall collisions and invalid interactions consume a step without moving the agent.
@@ -42,8 +94,9 @@ Wall collisions and invalid interactions consume a step without moving the agent
 | D | Valid interaction samples a new independent balanced random pattern |
 | E | Valid interaction samples with replacement from C's eight-pattern library |
 
-The observation is a 388-element float32 vector: four flattened 9 by 9 planes
-(walls, agent, goal, distractor), followed by an 8 by 8 binary patch. Every active
+The observation is a float32 vector with `4 * height * width + 64` elements:
+four flattened grid planes (walls, agent, goal, distractor), followed by an
+8 by 8 binary patch. The default maze has 388 inputs. Every active
 pattern has exactly 32 active pixels. C/D/E use the same initial library-pattern
 distribution; their patch stays unchanged between valid interactions. The library
 is fixed by `pattern_seed`, independently of episode randomness. Repeats in D/E
@@ -159,7 +212,7 @@ the baseline. The cross-method comparison checks that shared settings and seed
 lists match, and produces learning curves, trigger diagnostics, per-seed metrics,
 and the difference between the methods' C-minus-D contrasts.
 
-The [ICM implementation](src/rltv/icm.py) has its own encoder (388 inputs, 128-unit
+The [ICM implementation](src/rltv/icm.py) has its own encoder (the full observation, 128-unit
 ReLU hidden layer, 32 features), inverse model (two feature vectors to a 128-unit
 hidden layer and five action logits), and forward predictor (current features and
 one-hot action to a 128-unit hidden layer and predicted next features). Its
@@ -223,7 +276,7 @@ the same cumulative RMS normalization, 0.0001 floor, and scaled-bonus cap of 5
 used for ICM. Shared reward scaling lives in [the curiosity utilities](src/rltv/curiosity.py).
 
 The [RND module](src/rltv/rnd.py) maps the full next observation through a frozen
-random target (388 inputs, one 128-unit ReLU hidden layer, 32 outputs) and an
+random target (the full observation, one 128-unit ReLU hidden layer, 32 outputs) and an
 independently initialized predictor (two 128-unit ReLU hidden layers, 32 outputs).
 The raw bonus and predictor loss are the mean squared output error. Only the
 predictor is included in its optimizer. Target gradients are disabled and its
@@ -253,3 +306,125 @@ generalization matter, rather than transition predictability alone.
 
 See the [RND and three-method experiment record](experiments/rnd_comparison.md)
 for the matched pilot results and limitations.
+
+## Configure maze layouts and sizes
+
+The original layout remains the default `classic` maze, so old configurations
+and checkpoints retain their original observations. Named maze settings belong
+in the `environment` section of any training JSON configuration:
+
+```json
+{
+  "maze": "branching",
+  "height": 15,
+  "width": 15,
+  "maze_seed": 17,
+  "goal_distance": 28,
+  "condition": "C",
+  "max_steps": 200
+}
+```
+
+Branching mazes use deterministic randomized depth-first generation, odd
+dimensions of at least seven, a fixed start, and a reserved two-step TV side
+branch. A layout stays fixed across resets and training seeds. `maze_seed`
+controls geometry independently of environment noise and agent randomness.
+By default the goal's shortest-path distance is `2 * (max(height, width) - 1)`,
+capped by what the generated maze permits. An explicit `goal_distance` must be
+attainable exactly. DQN, ICM, and RND derive their input sizes from the environment.
+
+CLI overrides work for both training and scripted demos:
+
+```powershell
+python -m rltv.demo --maze branching --size 15 --maze-seed 17 --condition C --interactions 9
+python -m rltv.demo --height 9 --width 15 --maze-seed 17
+python -m rltv.train --config configs/dqn_pilot.json --maze branching --size 15 --maze-seed 17 --output results/dqn_15_new
+```
+
+For a custom maze, set `maze` to `custom` and supply `layout` as an array of
+text rows, or use `--layout-file path/to/layout.txt`. Use `#` for walls, `.` for
+floor, and exactly one each of `S`, `G`, and `T`. Rows must form a rectangular
+grid with a closed wall boundary and every non-wall cell reachable from S.
+Custom dimensions are derived from the rows. The generator keeps T off the
+goal path; custom layouts give you responsibility for that experimental choice.
+Goal reward, action rules, and the 8 by 8 noise patch remain the same for every
+maze. Rendering and shortest-path checks support rectangular grids.
+
+New run metadata saves the resolved layout, shape, observation size, shortest
+goal/TV paths, and reachable cell count. Checkpoints reconstruct the same layout
+from their saved environment configuration. Train a new model when changing
+dimensions; checkpoints do not transfer between different observation sizes.
+
+## Benchmark maze difficulty and runtime
+
+```powershell
+python -m rltv.benchmark_mazes --output results/maze_sizes_new
+python -m rltv.benchmark_mazes --output results/maze_sizes_new --analyze-only
+```
+
+The default batch compares the classic 9 by 9 maze and branching 9/11/15/19
+mazes, each with training seeds 401 and 402. It uses no-noise condition A and
+the unchanged 25,000-step DQN pilot configuration. Runs execute sequentially.
+Use `--sizes`, `--seeds`, `--maze-seed`, `--steps`, or `--config` to change another batch.
+Its manifest freezes each configuration and resolved layout before training.
+
+Outputs include `per_seed.csv`, `by_maze.csv`, `random_policy.csv`, learning/time
+plots, and a layout gallery, plus all individual run logs, metrics, and policies.
+Training time includes environment interaction, learning, and training logging;
+evaluation is timed separately. Reported run wall time includes evaluation and
+checkpoint/summary work, but not process startup or initial model construction.
+A separate uniform-random reference uses 200 episodes per layout, independent
+of training, to characterize exploration difficulty.
+
+`first_80_step` is the first evaluation checkpoint reaching at least 80% success.
+`sustained_80_step` is the first checkpoint after which all remaining observed
+checkpoints reach that threshold; either can be missing. These sparse-checkpoint
+measurements do not prove continuous success between evaluations. Training goal
+discovery and final success are also reported, including unsuccessful runs.
+
+See the [maze size benchmark record](experiments/maze_size_benchmark.md) for
+results, runtime measurements, and interpretation. This compares one layout per
+size, with growing goal distance and observation/network dimensions; it does not
+isolate maze area as the sole cause of difficulty or runtime differences.
+
+The [ICM size pilot](experiments/maze_curiosity_pilot.md) compares DQN and ICM
+on the same 11×11/15×15 layouts, two seeds and 25,000-step budget. Regenerate
+its matched tables and figure with:
+
+```powershell
+python experiments/analyze_maze_curiosity.py
+```
+
+The [larger study proposal](experiments/larger_noise_study_plan.md) specifies
+66 runs across both sizes and all three methods, following readiness checks.
+Prepare its six configurations and exact command manifest without training:
+
+```powershell
+python experiments/prepare_noise_study.py --output results/proposed_noise_study
+```
+
+The proposed final batch has not been launched. The preparer refuses to overwrite
+an existing directory; choose a fresh output directory to regenerate it.
+
+For the bounded 11×11 settings calibration (DQN and ICM beta 0.01/0.001,
+two seeds, 100k steps), see the [calibration record](experiments/icm_settings_calibration.md):
+
+```powershell
+python experiments/run_icm_settings.py --output results/icm_settings_11 --workers 2
+python experiments/run_icm_settings.py --output results/icm_settings_11 --analyze-only
+```
+
+This changes bonus strength while retaining a common exploration schedule and
+training budget. The runner records all attempted configurations and failures;
+its analysis includes success, training goal counts, coverage and timing.
+
+The follow-up uses a 60k epsilon decay, changed equally for DQN and ICM:
+
+```powershell
+python experiments/run_icm_settings.py --output results/icm_settings_11_exploration --workers 2 --epsilon-decay 60000 --settings dqn icm_001
+```
+
+The [DQN](configs/dqn_branching_11_exploration.json) and
+[ICM](configs/icm_branching_11_exploration.json) calibrated configurations retain
+the 100k-step budget and the original ICM beta 0.01. They are condition-A pilot
+settings; RND, 15×15 and noise-condition readiness still need checking.

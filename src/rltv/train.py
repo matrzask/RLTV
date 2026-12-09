@@ -19,6 +19,7 @@ from rltv.env import GridWorld, GridWorldConfig
 from rltv.evaluate import evaluate
 from rltv.icm import ICMDQNAgent, ICMConfig
 from rltv.rnd import RNDDQNAgent, RNDConfig
+from rltv.mazes import add_maze_arguments, apply_maze_arguments
 
 
 @dataclass(frozen=True)
@@ -109,8 +110,11 @@ def train(config: TrainingConfig, output):
             "normalization": "cumulative uncentered RMS including current raw reward; no mean subtraction",
             "replay": "collection-time scaled reward; stale bonuses are not recomputed",
             "evaluation": "no curiosity calculations, model updates, or scale updates"}
-    (output / "config.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     env = GridWorld(config.environment)
+    metadata["environment_details"] = {"layout": list(env.layout), "height": env.height, "width": env.width,
+        "observation_size": int(env.observation_space.shape[0]), "shortest_goal_path": len(env.shortest_path()),
+        "shortest_tv_path": len(env.shortest_path(target=env.distractor)), "reachable_cells": int((~env.walls).sum())}
+    (output / "config.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     agent_class = {"dqn": DQNAgent, "icm": ICMDQNAgent, "rnd": RNDDQNAgent}[config.method]
     extras = {f"{config.method}_config": curiosity_config} if curiosity_config is not None else {}
     agent = agent_class(env.observation_space.shape[0], int(env.action_space.n), config.agent, agent_seed, **extras)
@@ -119,6 +123,7 @@ def train(config: TrainingConfig, output):
     losses, evaluation_rows = [], []
     started = time.perf_counter()
     evaluation_steps = 0
+    training_seconds = evaluation_seconds = 0.0
 
     with ExitStack() as stack:
         def csv_handle(name):
@@ -141,12 +146,15 @@ def train(config: TrainingConfig, output):
         evaluation_writer = None
 
         def record_evaluation(step, count):
-            nonlocal evaluation_writer, evaluation_steps
+            nonlocal evaluation_writer, evaluation_steps, evaluation_seconds
+            evaluation_started = time.perf_counter()
             result = evaluate(agent, config.environment, episodes=count, seed=evaluation_seed)
+            evaluation_seconds += time.perf_counter() - evaluation_started
             evaluation_steps += int(round(result["mean_episode_steps"] * count))
             row = {"step": step, **result,
                    "mean_training_loss": float(np.mean(losses)) if losses else None,
                    "training_episodes": episodes, "training_successes": training_successes,
+                   "training_seconds": training_seconds, "evaluation_seconds": evaluation_seconds,
                    "elapsed_seconds": time.perf_counter() - started}
             losses.clear()
             if evaluation_writer is None:
@@ -162,6 +170,7 @@ def train(config: TrainingConfig, output):
 
         record_evaluation(0, config.evaluation_episodes)
         for step in range(1, config.total_steps + 1):
+            step_started = time.perf_counter()
             action = agent.act(observation, step=step - 1)
             next_observation, reward, terminated, truncated, info = env.step(action)
             bonus = (agent.collection_bonus(observation, action, next_observation)
@@ -195,6 +204,7 @@ def train(config: TrainingConfig, output):
                 episode_file.flush()
                 observation, _ = env.reset()
                 episode_return = episode_near = 0
+            training_seconds += time.perf_counter() - step_started
             if step % config.evaluation_interval == 0 or step == config.total_steps:
                 count = (config.final_evaluation_episodes if step == config.total_steps
                          else config.evaluation_episodes)
@@ -217,6 +227,8 @@ def train(config: TrainingConfig, output):
                "evaluation_steps": evaluation_steps, "normalized_success_auc": area,
                "final_evaluation": evaluation_rows[-1],
                "wall_seconds": time.perf_counter() - started}
+    summary.update(training_seconds=training_seconds, evaluation_seconds=evaluation_seconds,
+                   training_steps_per_second=config.total_steps / training_seconds)
     (output / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     env.close()
     return summary
@@ -229,9 +241,14 @@ def main():
     parser.add_argument("--seed", type=int)
     parser.add_argument("--steps", type=int)
     parser.add_argument("--output", type=Path, required=True)
+    add_maze_arguments(parser)
     args = parser.parse_args()
     data = json.loads(args.config.read_text(encoding="utf-8")) if args.config else {}
     environment = data.pop("environment", {})
+    try:
+        environment = apply_maze_arguments(args, environment)
+    except ValueError as error:
+        parser.error(str(error))
     agent = data.pop("agent", {})
     if args.condition is not None:
         environment["condition"] = args.condition

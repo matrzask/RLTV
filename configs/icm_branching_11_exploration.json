@@ -1,0 +1,44 @@
+{
+  "seed": 401,
+  "total_steps": 100000,
+  "evaluation_interval": 5000,
+  "evaluation_episodes": 20,
+  "final_evaluation_episodes": 50,
+  "environment": {
+    "condition": "A",
+    "max_steps": 200,
+    "pattern_seed": 1729,
+    "maze": "branching",
+    "height": 11,
+    "width": 11,
+    "maze_seed": 17,
+    "goal_distance": 20,
+    "layout": null
+  },
+  "agent": {
+    "hidden_size": 128,
+    "learning_rate": 0.0003,
+    "gamma": 0.95,
+    "replay_capacity": 30000,
+    "batch_size": 64,
+    "learning_starts": 1000,
+    "train_frequency": 4,
+    "target_update_interval": 250,
+    "epsilon_start": 1.0,
+    "epsilon_end": 0.05,
+    "epsilon_decay_steps": 60000,
+    "gradient_clip": 10.0
+  },
+  "method": "icm",
+  "icm": {
+    "beta": 0.01,
+    "feature_size": 32,
+    "hidden_size": 128,
+    "learning_rate": 0.0003,
+    "forward_weight": 0.2,
+    "scale_floor": 0.0001,
+    "reward_clip": 5.0,
+    "gradient_clip": 10.0
+  },
+  "rnd": null
+}

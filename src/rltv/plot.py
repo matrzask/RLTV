@@ -23,7 +23,9 @@ def main():
             rows = list(csv.DictReader(handle))
         config = metadata["config"]
         method = {"dqn": "DQN", "icm": "DQN + ICM", "rnd": "DQN + RND"}[config.get("method", "dqn")]
-        label = f"{method} {config['environment']['condition']} seed {config['seed']}"
+        environment = config["environment"]
+        dimensions = f" {environment.get('maze', 'classic')} {environment.get('height', 9)}x{environment.get('width', 9)}"
+        label = f"{method} {environment['condition']}{dimensions} seed {config['seed']}"
         steps = [int(row["step"]) for row in rows]
         axes[0].plot(steps, [float(row["success_rate"]) for row in rows], marker="o", label=label)
         axes[1].plot(steps, [float(row["triggers_per_100_steps"]) for row in rows], marker="o", label=label)

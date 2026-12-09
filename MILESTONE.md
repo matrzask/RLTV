@@ -1,5 +1,26 @@
 # First experimental milestone for learnable and unlearnable noise
 
+## Current study status
+
+The first overnight batch completed all 88 jobs with no invalid results.
+The [report](results/overnight/analysis/REPORT.md) finds informative differences
+on 11×11 and a floor effect on 15×15. RND learns faster than DQN in C on the
+three initial seeds; ICM shows a distractor-seeking failure in D without an
+overall performance advantage. These remain descriptive, exploratory findings.
+
+A fixed-settings 11×11 extension adds seeds 504–510 to existing seeds 501–503,
+giving ten primary seeds per method and condition. It adds 63 runs and 6.3
+million training steps, references original data without copying or retraining,
+and reports the seven added seeds separately as well as jointly. See the
+[README](README.md#higher-seed-1111-follow-up) for execution and progress paths.
+This extension is in progress; do not treat its initial partial report as final.
+
+Remaining closeout work: complete the extension analysis, export representative
+frozen-policy rollouts using a documented rule, connect trigger exposure and
+bonuses to task progress, and produce the final comparative report with raw
+evidence and reproduction instructions. A positive curiosity advantage or a
+solved 15×15 task is not required for this milestone.
+
 Deliver a small, reproducible experiment that compares goal learning under learnable and irreducibly random action-triggered visual distractions. By the end, DQN, DQN + ICM, and DQN + RND should run through the same training and evaluation pipeline, with preliminary results that connect task performance, distractor use, and intrinsic rewards.
 
 This milestone implements a simple version of the important experiments in the [project plan](materials/curiosity_noise_project_plan.md). It covers environment construction, the baseline, curiosity modules, a bounded pilot, and an initial comparative analysis. A positive noisy-TV effect is not a completion requirement: a validated negative or mixed result also completes the milestone.
@@ -26,6 +47,38 @@ RND's C/D mean success-curve areas are 0.570/0.495, with no late distractor
 interactions. The simple three-method comparison is complete (30 matched pilot
 runs); the longer final study with at least three primary-condition training
 seeds remains outstanding.
+
+Maze layouts and dimensions are now configurable. A [size calibration](experiments/maze_size_benchmark.md)
+compares the classic maze with generated 9×9, 11×11, 15×15 and 19×19 layouts
+using two no-noise DQN seeds. Generated 11×11 passes the baseline gate at
+50,000 steps for both seeds, with optimal 20-step paths; it is the next candidate
+for curiosity-method pilots. The [ready DQN configuration](configs/dqn_branching_11.json)
+freezes that layout. ICM/RND readiness and noise comparisons on this harder maze
+remain to be established before choosing the final-study configuration.
+
+A [matched ICM size pilot](experiments/maze_curiosity_pilot.md) now checks the
+11×11/15×15 tasks against DQN at 25,000 steps. The
+[larger-study proposal](experiments/larger_noise_study_plan.md) expands to both
+sizes and all three methods: 54 primary A/C/D runs plus 12 exploratory B/E runs,
+100,000 steps each. It is a proposal pending common-budget readiness checks,
+with a preparer that creates configurations and a manifest without launching
+training. Preserve the separate role of pilots and final-study seeds.
+
+The [11x11 settings calibration](experiments/icm_settings_calibration.md) completes
+ten 100k-step runs (one million training steps). Reducing ICM beta from 0.01 to
+0.001 does not help. Extending shared epsilon decay from 20k to 60k makes both
+ICM pilot seeds successful, with mean AUC 0.650 versus DQN's 0.825. This supports
+the longer shared exploration schedule as a provisional candidate, not an ICM
+advantage. Updated DQN/ICM pilot configurations are available; RND, 15x15 and
+noise-condition checks remain before the larger batch is frozen or launched.
+
+The [overnight runner](src/rltv/overnight.py) now executes the full exploratory
+study in phase order: controlled probes, 20 readiness pilots, 54 primary runs
+and 12 exploratory controls. It preserves numbered attempts, validates completed
+runs before reuse, checks finite curiosity metrics and frozen RND targets, and
+produces manifest-aware analysis with missing-run accounting. See the
+[launch guide](OVERNIGHT.md). The tiny end-to-end smoke batch passes; the full
+8.6-million-step batch remains for the user to launch overnight.
 
 ## Scope and priorities
 
